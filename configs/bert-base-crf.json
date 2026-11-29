@@ -1,0 +1,11 @@
+{
+  "encoder": "bert",
+  "head": "crf",
+  "model_name": "google-bert/bert-base-cased",
+  "epochs": 5,
+  "batch_size": 4,
+  "seed": 42,
+  "device": "cuda",
+  "precision": "fp32",
+  "learning_rate": 0.00003
+}

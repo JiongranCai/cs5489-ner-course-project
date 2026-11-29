@@ -1,0 +1,87 @@
+{
+  "dataset": "CoNLL-2003 English",
+  "archive_url": "https://data.deepai.org/conll2003.zip",
+  "checksum_reference": "https://huggingface.co/datasets/eriktks/conll2003/blob/05b128ecb510d63bc6061c5d2c239a3aa4d741c1/dataset_infos.json",
+  "statistics_reference": "https://aclanthology.org/W03-0419/",
+  "tag_scheme": "IOB2",
+  "splits": {
+    "train": {
+      "source_file": "train.txt",
+      "sha256": "213953b5522fb7924802d883e50f027b2c6ffb5d4d0e63368ed82909f9b60423",
+      "reference_sha256": "c99b26852dabf57ca9d30a0e892b84544cc8962003151e14a71077c55dc66db5",
+      "documents": 946,
+      "sentences": 14041,
+      "tokens": 203621,
+      "entities": 23499,
+      "entities_by_type": {
+        "LOC": 7140,
+        "MISC": 3438,
+        "ORG": 6321,
+        "PER": 6600
+      },
+      "label_counts": {
+        "B-LOC": 7140,
+        "B-MISC": 3438,
+        "B-ORG": 6321,
+        "B-PER": 6600,
+        "I-LOC": 1157,
+        "I-MISC": 1155,
+        "I-ORG": 3704,
+        "I-PER": 4528,
+        "O": 169578
+      }
+    },
+    "dev": {
+      "source_file": "valid.txt",
+      "sha256": "c02eb19809eafb83998326a0481942eb37d96f31826ae387cfe8773699969f5b",
+      "reference_sha256": "f1f6469322876887de1d04acd43c59b02f59d5b02acf42c027132fa1bf349cb2",
+      "documents": 216,
+      "sentences": 3250,
+      "tokens": 51362,
+      "entities": 5942,
+      "entities_by_type": {
+        "LOC": 1837,
+        "MISC": 922,
+        "ORG": 1341,
+        "PER": 1842
+      },
+      "label_counts": {
+        "B-LOC": 1837,
+        "B-MISC": 922,
+        "B-ORG": 1341,
+        "B-PER": 1842,
+        "I-LOC": 257,
+        "I-MISC": 346,
+        "I-ORG": 751,
+        "I-PER": 1307,
+        "O": 42759
+      }
+    },
+    "test": {
+      "source_file": "test.txt",
+      "sha256": "dc4ac7f3d6d01a6bec59261814561da3b287b6b493b97d1f69c580b52ec1831b",
+      "reference_sha256": "82e0c72d262f86ad3e78b15c5d980bbf87cb205aa4bf6d2d97643f463f8d7ff7",
+      "documents": 231,
+      "sentences": 3453,
+      "tokens": 46435,
+      "entities": 5648,
+      "entities_by_type": {
+        "LOC": 1668,
+        "MISC": 702,
+        "ORG": 1661,
+        "PER": 1617
+      },
+      "label_counts": {
+        "B-LOC": 1668,
+        "B-MISC": 702,
+        "B-ORG": 1661,
+        "B-PER": 1617,
+        "I-LOC": 257,
+        "I-MISC": 216,
+        "I-ORG": 835,
+        "I-PER": 1156,
+        "O": 38323
+      }
+    }
+  }
+}

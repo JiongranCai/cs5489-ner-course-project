@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import pickle
 import tempfile
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass
@@ -97,6 +98,27 @@ def _publish_best(run, state):
     best = {key: state[key] for key in keys}
     best["dev_f1"] = state["history"][-1]["dev_f1"]
     _write(run / "best.pt", lambda path: torch.save(best, path))
+
+
+def _restore_best(run, state):
+    """Keep a published best checkpoint stable across notebook reruns; repair interrupted writes."""
+    path = run / "best.pt"
+    if state["best_epoch"] != state["epoch"]:
+        if not path.is_file():
+            raise FileNotFoundError("Missing best.pt for an earlier epoch. Restore it from backup.")
+        return
+    try:
+        # Mapped weights can be checked against last.pt without allocating another model.
+        best = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
+        keys = ("epoch", "data_sha256", "labels", "config", "vocab", "format_version")
+        if (all(best[k] == state[k] for k in keys)
+                and best["dev_f1"] == state["history"][-1]["dev_f1"]
+                and best["weights"].keys() == state["weights"].keys()
+                and all(torch.equal(tensor, best["weights"][k]) for k, tensor in state["weights"].items())):
+            return
+    except (FileNotFoundError, EOFError, KeyError, RuntimeError, pickle.UnpicklingError):
+        pass
+    _publish_best(run, state)
 
 
 class Predictor:
@@ -222,10 +244,7 @@ def _train(run, train_rows, dev, config, resume):
         if device.type == "cuda" and state["rng_cuda"] is not None:
             torch.cuda.set_rng_state(state["rng_cuda"], device)
         # Repair derivative artifacts if the process stopped after last.pt was published.
-        if best_epoch == state["epoch"]:
-            _publish_best(run, state)
-        elif not (run / "best.pt").is_file():
-            raise FileNotFoundError("Missing best.pt for an earlier epoch. Restore it from backup.")
+        _restore_best(run, state)
         _json(run / "metrics.json", history)
         del state
 

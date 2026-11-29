@@ -15,5 +15,13 @@ runs/*
 runs/classical/*
 !runs/classical/model.crfsuite
 !runs/classical/results.json
+!runs/bilstm-*-p100-s13/
+!runs/bilstm-*-p100-s42/
+!runs/bilstm-*-p100-s87/
+runs/bilstm-*/*
+!runs/bilstm-*/best.pt
+!runs/bilstm-*/last.pt
+!runs/bilstm-*/config.json
+!runs/bilstm-*/metrics.json
 data/raw/*
 !data/raw/.gitkeep

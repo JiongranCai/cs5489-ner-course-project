@@ -1,4 +1,4 @@
-"""Offline regression test for moving and resuming a Transformer NER run."""
+"""Offline regression checks for rerunning notebooks and transferring NER checkpoints."""
 
 import shutil
 import tempfile
@@ -13,6 +13,22 @@ from ner_project.training import TrainConfig, load_predictor, train
 
 
 class TestCheckpointHandoff(unittest.TestCase):
+    def test_rerunning_completed_notebook_preserves_or_recovers_best(self):
+        records = [{"tokens": ["Jane"], "tags": ["B-PER"]}]
+        config = TrainConfig(epochs=1, device="cpu", embedding_dim=4, hidden_dim=4)
+        with tempfile.TemporaryDirectory() as temp:
+            run = Path(temp) / "bilstm"
+            history = train(records, records, run, config)
+            path = run / "best.pt"
+            original = path.read_bytes()
+            self.assertEqual(train(records, records, run, config, resume=True), history)
+            self.assertEqual(path.read_bytes(), original)
+
+            expected = load_predictor(run).predict(["Jane"])
+            path.unlink()
+            self.assertEqual(train(records, records, run, config, resume=True), history)
+            self.assertEqual(load_predictor(run).predict(["Jane"]), expected)
+
     def test_moved_bert_run_restores_without_original_weights(self):
         previous_threads = torch.get_num_threads()
         torch.set_num_threads(1)

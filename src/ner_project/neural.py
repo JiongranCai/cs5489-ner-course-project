@@ -54,8 +54,10 @@ class WordTagger(nn.Module):
             from transformers import AutoConfig, AutoModel, AutoTokenizer
 
             if initialize_pretrained:
-                self.tokenizer = AutoTokenizer.from_pretrained(config.model_name, use_fast=True)
-                self.encoder = AutoModel.from_pretrained(config.model_name)
+                self.tokenizer = AutoTokenizer.from_pretrained(
+                    config.model_name, revision=config.model_revision, use_fast=True
+                )
+                self.encoder = AutoModel.from_pretrained(config.model_name, revision=config.model_revision)
                 self.tokenizer.save_pretrained(assets)
                 self.encoder.config.save_pretrained(assets)
             else:

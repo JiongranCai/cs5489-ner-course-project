@@ -23,5 +23,14 @@ runs/bilstm-*/*
 !runs/bilstm-*/last.pt
 !runs/bilstm-*/config.json
 !runs/bilstm-*/metrics.json
+!runs/bert-*-p100-s13/
+!runs/bert-*-p100-s42/
+!runs/bert-*-p100-s87/
+runs/bert-*/*
+!runs/bert-*/best.pt
+!runs/bert-*/last.pt
+!runs/bert-*/config.json
+!runs/bert-*/metrics.json
+!runs/bert-*/encoder/
 data/raw/*
 !data/raw/.gitkeep

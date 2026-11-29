@@ -10,9 +10,11 @@ Open these notebooks in order to read the executed cells, results and interpreta
 |---|---|
 | [01 · CoNLL-2003 data](notebooks/01_data.ipynb) | Prepare the three splits, verify their checksums and IOB2 annotations, and compare entity distributions. The first run retrieves missing files. |
 | [02 · Classical CRF](notebooks/02_classical.ipynb) | Inspect features, run six configurations over three document-grouped folds, refit the selected model and examine its development errors. Each execution saves a model and metrics in a new subdirectory of `runs/classical-notebook/`. |
-| [03 · BiLSTM decoders](notebooks/03_neural.ipynb) | Compare greedy Softmax, the same Softmax with BIO-constrained decoding, and a learned CRF. Read the per-seed development results and paired F1 differences, then inspect the training histories. |
+| [03 · BiLSTM and BERT decoders](notebooks/03_neural.ipynb) | Compare greedy Softmax, the same Softmax with BIO-constrained decoding, and a learned CRF on both encoders. Read the paired F1 changes for seeds 13, 42 and 87 and the analysis of boundary errors. |
 
 The baseline reached **85.77% development entity F1** with word, shape and neighboring-token features. The notebook shows how the model was selected and which entity types it struggled with. The repository also includes the [trained model](runs/classical/model.crfsuite), [fold and development scores](runs/classical/results.json) and [data verification record](results/data_validation.json).
+
+On the full training split, BERT reached **95.07%** mean development entity F1 with BIO-constrained Softmax and **95.30%** with a CRF. The mean paired gain from learning the CRF was **0.23 F1 points for BERT** and **1.52 for BiLSTM**. Both encoders gained on two of the three seeds. [Per-seed scores and analysis](notebooks/03_neural.ipynb)
 
 ## Run in JupyterLab
 
@@ -32,12 +34,25 @@ The [dependency list](requirements.txt) is shared by the notebooks and the [Pyth
 
 | Notebook | Experiment |
 |---|---|
-| [03 · Further neural comparisons](notebooks/03_neural.ipynb) | Extend the decoder comparison to BERT and vary the amount of labeled training data. |
+| [03 · Sample efficiency](notebooks/03_neural.ipynb) | Optionally repeat BERT training on nested subsets of training documents. |
 | [04 · PCA](notebooks/04_pca.ipynb) | Fit PCA on frozen training representations and compare the two output heads before and after compression. |
 | [05 · Evaluation and handoff](notebooks/05_evaluation.ipynb) | Load paired neural checkpoints, measure boundary and type errors, and inspect extracted mentions with character offsets. |
 
-The BERT comparisons and PCA ablation are pending. Start with the development split when evaluating new checkpoints in Notebook 05.
+The reduced-data and PCA experiments are pending. Start with the development split when evaluating new checkpoints in Notebook 05.
 
 ## Model handoff
 
-For the classical model, keep `model.crfsuite` and `results.json` together. Notebook 02 shows how to reload this pair. For BiLSTM, the six run directories follow `runs/bilstm-{head}-p100-s{seed}/`, with heads `softmax` and `crf` and seeds 13, 42 and 87. Each contains `config.json`, `metrics.json`, `best.pt` and `last.pt`. Use the best weights for inference. To continue training in Notebook 03, keep the same run directory and data, increase `epochs` to the desired total, and rerun. The notebook restores the latest weights, optimizer and random state. To reproduce from scratch, choose an empty `run_root`. BERT runs also require the tokenizer and configuration in `encoder/`. The [checksum tool](scripts/handoff.py) verifies a transferred run.
+For the classical model, keep `model.crfsuite` and `results.json` together. Notebook 02 shows how to reload this pair.
+
+The twelve neural run directories follow `runs/{encoder}-{head}-p100-s{seed}/`. The encoders are `bilstm` and `bert`, the heads are `softmax` and `crf`, and the seeds are 13, 42 and 87. Each directory contains the following files.
+
+| Artifact | Use |
+|---|---|
+| `config.json` and `metrics.json` | Inspect the training settings, corpus fingerprints and epoch-by-epoch development scores. |
+| `best.pt` | Run inference with the epoch selected by exact entity F1 on the development set. |
+| `last.pt` | Resume at the next epoch with the latest model, optimizer, history and random states. |
+| `encoder/` (BERT) | Reconstruct the encoder and tokenizer offline. Keep this directory with the weights. |
+
+To continue training in Notebook 03, increase `epochs` for BiLSTM or `bert_epochs` for BERT and rerun with the same corpus and run directory. The recorded BERT runs use BF16 training on a compatible GPU. Their best weights can also be evaluated on CPU. To fit a fresh comparison, set `run_root` to an empty directory. The first fresh BERT fit downloads the pinned pretrained checkpoint.
+
+BERT weights and optimizer checkpoints use Git LFS. For an offline handoff, run `python scripts/handoff.py seal RUN_DIRECTORY`, copy the complete directory with the actual weight files, and run `python scripts/handoff.py verify RUN_DIRECTORY` on the copy. When cloning from a remote that hosts the LFS objects, install Git LFS and run `git lfs pull`.

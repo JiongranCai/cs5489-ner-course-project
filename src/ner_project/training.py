@@ -32,6 +32,14 @@ class TrainConfig:
     dropout: float = 0.1
     precision: str = "fp32"
     patience: int | None = None
+    model_revision: str | None = None
+
+    def as_checkpoint_config(self):
+        """Keep checkpoints without a pinned model revision compatible with earlier runs."""
+        settings = asdict(self)
+        if self.model_revision is None:
+            settings.pop("model_revision")
+        return settings
 
     def __post_init__(self):
         # Store portable, weights-only-loadable metadata for local model paths.
@@ -219,9 +227,10 @@ def _train(run, train_rows, dev, config, resume):
     torch.manual_seed(config.seed)
 
     if state:
-        resumed_config = asdict(config)
+        resumed_config = config.as_checkpoint_config()
         mutable = {"epochs", "device", "patience"}
-        if any(v != resumed_config[k] for k, v in state["config"].items() if k not in mutable):
+        if ({k: v for k, v in resumed_config.items() if k not in mutable}
+                != {k: v for k, v in state["config"].items() if k not in mutable}):
             raise ValueError("Only epochs, device and patience may change on resume.")
         if fingerprints != state["data_sha256"]:
             raise ValueError("Data or sentence order changed since the saved checkpoint.")
@@ -234,7 +243,8 @@ def _train(run, train_rows, dev, config, resume):
 
     model = WordTagger(config, vocab, run / "encoder", initialize_pretrained=not resume).to(device)
     lr = config.learning_rate or (3e-5 if config.encoder == "bert" else 1e-3)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, foreach=False)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, foreach=False,
+                                  fused=(config.encoder == "bert" and device.type == "cuda"))
     history, best_epoch = [], 0
     if state:
         model.load_state_dict(state["weights"])
@@ -248,7 +258,7 @@ def _train(run, train_rows, dev, config, resume):
         _json(run / "metrics.json", history)
         del state
 
-    _json(run / "config.json", {"config": asdict(config), "labels": LABELS,
+    _json(run / "config.json", {"config": config.as_checkpoint_config(), "labels": LABELS,
                                 "data_sha256": fingerprints})
     for epoch in range(len(history) + 1, config.epochs + 1):
         if config.patience is not None and history and len(history) - best_epoch >= config.patience:
@@ -261,7 +271,7 @@ def _train(run, train_rows, dev, config, resume):
             best_epoch = epoch
         history.append({"epoch": epoch, "train_loss": loss, **scores})
         checkpoint = {"format_version": 1, "epoch": epoch, "best_epoch": best_epoch,
-                      "config": asdict(config), "labels": list(LABELS), "data_sha256": fingerprints,
+                      "config": config.as_checkpoint_config(), "labels": list(LABELS), "data_sha256": fingerprints,
                       "vocab": vocab, "weights": model.state_dict(), "optimizer": optimizer.state_dict(),
                       "history": history, "rng_cpu": torch.get_rng_state(),
                       "rng_cuda": torch.cuda.get_rng_state(device) if device.type == "cuda" else None}

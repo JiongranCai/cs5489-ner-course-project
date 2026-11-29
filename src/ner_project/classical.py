@@ -104,53 +104,50 @@ def _evaluate(model, records):
     return score_sequences([s["tags"] for s in records], predicted)
 
 
-def train_classical(train, dev, output, folds=3, feature_sets=FEATURE_SETS,
-                    c2_values=(0.1, 1.0), max_iterations=75):
-    """Select representation and L2 by train-fold F1, refit and evaluate on dev.
-
-    Results include fold-level F1, its mean and sample standard deviation.
-    The held-out dev set plays no role in choosing a classical configuration.
-    Output must be a new directory. Publish the fitted model and its report together.
-    """
-    if not train or not dev:
-        raise ValueError("Training and development data must both contain sentences")
-    if not feature_sets or any(f not in FEATURE_SETS for f in feature_sets):
-        raise ValueError(f"Select a nonempty subset of {FEATURE_SETS}")
-    if not c2_values or any(c < 0 for c in c2_values) or max_iterations <= 0:
-        raise ValueError("Choose nonnegative c2 values and a positive iteration count")
-    output = Path(output)
+def _require_new_run(output):
     if output.exists() or output.is_symlink():
         raise FileExistsError(f"Classical output already exists: {output}. Choose a new run directory.")
-    splits = grouped_folds(train, folds)
+
+
+def cross_validate_classical(train, splits, *, features, c2, max_iterations=75):
+    """Fit one configuration on each supplied training fold and score its held-out articles."""
+    if features not in FEATURE_SETS or c2 < 0 or max_iterations < 1:
+        raise ValueError("Choose a valid feature set, nonnegative c2 and a positive iteration count")
+    fold_f1 = []
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for fit_ids, held_ids in splits:
+            model = _fit([train[i] for i in fit_ids], Path(tmpdir) / "fold.crfsuite",
+                         features, c2, max_iterations)
+            try:
+                fold_f1.append(_evaluate(model, [train[i] for i in held_ids])["f1"])
+            finally:
+                model.tagger.close()
+    return {"features": features, "c2": c2, "fold_f1": fold_f1,
+            "mean_f1": statistics.mean(fold_f1), "std_f1": statistics.stdev(fold_f1)}
+
+
+def refit_classical(train, dev, output, cv_results, *, max_iterations=75):
+    """Refit the highest mean-CV-F1 setting and publish the model and development scores."""
+    if not train or not dev or not cv_results:
+        raise ValueError("Provide training and development sentences and completed CV results")
+    best = max(cv_results, key=lambda row: row["mean_f1"])
+    config = {"features": best["features"], "c2": best["c2"], "max_iterations": max_iterations}
+    output = Path(output)
+    _require_new_run(output)
     output.parent.mkdir(parents=True, exist_ok=True)
-    results = []
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=f".{output.name}-") as tmpdir:
-        tmpdir = Path(tmpdir)
-        for features in feature_sets:
-            for c2 in c2_values:
-                fold_f1 = []
-                for fit_ids, held_ids in splits:
-                    model = _fit([train[i] for i in fit_ids], tmpdir / "fold.crfsuite",
-                                 features, c2, max_iterations)
-                    fold_f1.append(_evaluate(model, [train[i] for i in held_ids])["f1"])
-                    model.tagger.close()
-                results.append({
-                    "features": features, "c2": c2, "fold_f1": fold_f1,
-                    "mean_f1": statistics.mean(fold_f1), "std_f1": statistics.stdev(fold_f1),
-                })
-        best = max(results, key=lambda r: r["mean_f1"])
-        config = {"features": best["features"], "c2": best["c2"], "max_iterations": max_iterations}
-        staged = tmpdir / "run"
+        staged = Path(tmpdir) / "run"
         staged.mkdir()
         model_file = staged / "model.crfsuite"
         model = _fit(train, model_file, **config)
-        dev_metrics = _evaluate(model, dev)
-        model.tagger.close()
-        report = {"best_config": config, "cv_results": results, "dev_metrics": dev_metrics}
+        try:
+            dev_metrics = _evaluate(model, dev)
+        finally:
+            model.tagger.close()
+        report = {"best_config": config, "cv_results": cv_results, "dev_metrics": dev_metrics}
         report_file = staged / "results.json"
         report_file.write_text(json.dumps(report, indent=2), encoding="utf-8")
-        if output.exists() or output.is_symlink():
-            raise FileExistsError(f"Classical output already exists: {output}. Choose a new run directory.")
+        _require_new_run(output)
         try:
             staged.rename(output)
         except OSError as exc:
@@ -159,6 +156,23 @@ def train_classical(train, dev, output, folds=3, feature_sets=FEATURE_SETS,
                 raise FileExistsError(f"Another run already published to {output}") from exc
             raise
     return report
+
+
+def train_classical(train, dev, output, folds=3, feature_sets=FEATURE_SETS,
+                    c2_values=(0.1, 1.0), max_iterations=75):
+    """Run the full train-only grid search, then refit and evaluate the selected model."""
+    if not train or not dev:
+        raise ValueError("Training and development data must both contain sentences")
+    if not feature_sets or any(f not in FEATURE_SETS for f in feature_sets):
+        raise ValueError(f"Select a nonempty subset of {FEATURE_SETS}")
+    if not c2_values or any(c < 0 for c in c2_values) or max_iterations <= 0:
+        raise ValueError("Choose nonnegative c2 values and a positive iteration count")
+    _require_new_run(Path(output))
+    splits = grouped_folds(train, folds)
+    results = [cross_validate_classical(train, splits, features=features, c2=c2,
+                                        max_iterations=max_iterations)
+               for features in feature_sets for c2 in c2_values]
+    return refit_classical(train, dev, output, results, max_iterations=max_iterations)
 
 
 def load_classical(output):

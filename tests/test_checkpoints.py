@@ -9,10 +9,31 @@ from pathlib import Path
 import torch
 from transformers import BertConfig, BertModel, BertTokenizerFast
 
+from ner_project.probe import fit_probe
 from ner_project.training import TrainConfig, load_predictor, train
 
 
 class TestCheckpointHandoff(unittest.TestCase):
+    def test_probe_resume_reproduces_uninterrupted_training_and_restores_best(self):
+        vectors = [torch.tensor([[0.5, 1.0], [0.0, 0.4]]), torch.tensor([[1.0, 0.0]])]
+        labels = [torch.tensor([1, 2]), torch.tensor([0])]
+        gold = [["B-PER", "I-PER"], ["O"]]
+        options = dict(head="crf", seed=13, batch_size=1, device="cpu", experiment="tiny")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            def fit(folder, epochs):
+                return fit_probe(vectors, vectors, labels, gold, root / folder, "crf",
+                                 epochs=epochs, **options)
+            expected = fit("continuous", 2)
+            fit("resumed", 1)
+            (root / "resumed/crf.pt").unlink()
+            self.assertEqual(fit("resumed", 2), expected)
+            for filename in ("crf.pt", "crf-last.pt"):
+                left, right = (torch.load(root / folder / filename, weights_only=True)["state"]
+                               for folder in ("continuous", "resumed"))
+                for key in left:
+                    self.assertTrue(torch.equal(left[key], right[key]), key)
+
     def test_rerunning_completed_notebook_preserves_or_recovers_best(self):
         records = [{"tokens": ["Jane"], "tags": ["B-PER"]}]
         config = TrainConfig(epochs=1, device="cpu", embedding_dim=4, hidden_dim=4)
@@ -56,6 +77,14 @@ class TestCheckpointHandoff(unittest.TestCase):
             two_epochs = replace(config, epochs=2)
             continuous = root / "continuous"
             expected = train(data, data, continuous, two_epochs)
+            sensitivity = root / "separate-rate"
+            train(data, data, sensitivity, replace(config, transition_learning_rate=0.001))
+            payload = torch.load(sensitivity / "last.pt", weights_only=True)
+            base_group, transition_group = payload["optimizer"]["param_groups"]
+            self.assertEqual((base_group["lr"], transition_group["lr"]), (3e-5, 0.001))
+            self.assertEqual(len(transition_group["params"]), 3)
+            with self.assertRaisesRegex(ValueError, "may change on resume"):
+                train(data, data, sensitivity, two_epochs, resume=True)
 
             copied = root / "new-machine"
             shutil.move(run, copied)

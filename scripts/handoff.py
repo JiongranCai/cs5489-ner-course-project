@@ -34,18 +34,30 @@ def main():
     with FileLock(run / ".train.lock", timeout=0):
         current = hashes(run)
         if args.action == "seal":
+            probe_bundle = {"settings.json", "results.json", "projection.pt"} <= current.keys()
             if not ({"last.pt", "best.pt", "config.json", "metrics.json"} <= current.keys()
                     or {"model.crfsuite", "results.json"} <= current.keys()
+                    or probe_bundle
                     or {"results.json", "original-softmax.pt", "original-crf.pt",
                         "pca-softmax.pt", "pca-crf.pt"} <= current.keys()):
                 parser.error("Expected a complete neural, classical or PCA run")
+            if probe_bundle:
+                seeds = json.loads((run / "results.json").read_text())["seeds"]
+                expected = {"width_and_clusters.json", "projection256.pt"}
+                for seed in seeds:
+                    expected.add(f"cluster-s{seed}.pt")
+                    expected.update(f"seed-{seed}/{rep}-{head}{suffix}.pt"
+                                    for rep in ("original", "pca", "pca256") for head in ("softmax", "crf")
+                                    for suffix in ("", "-last"))
+                if missing := expected - current.keys():
+                    parser.error("Incomplete probe bundle: " + ", ".join(sorted(missing)))
             neural_config = (json.loads((run / "config.json").read_text())["config"]
                              if "config.json" in current else {})
-            if neural_config.get("encoder") == "bert" or "pca-crf.pt" in current:
+            if neural_config.get("encoder") == "bert" or "pca-crf.pt" in current or probe_bundle:
                 required = {"encoder/config.json", "encoder/tokenizer.json"}
                 if not required <= current.keys():
                     parser.error("Missing the local Transformer configuration or tokenizer")
-            if "pca-crf.pt" in current and "encoder/model.safetensors" not in current:
+            if ("pca-crf.pt" in current or probe_bundle) and "encoder/model.safetensors" not in current:
                 index = run / "encoder/model.safetensors.index.json"
                 if not index.exists():
                     parser.error("Missing the frozen encoder weights")

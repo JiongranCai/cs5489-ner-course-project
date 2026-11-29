@@ -33,12 +33,15 @@ class TrainConfig:
     precision: str = "fp32"
     patience: int | None = None
     model_revision: str | None = None
+    transition_learning_rate: float | None = None
 
     def as_checkpoint_config(self):
-        """Keep checkpoints without a pinned model revision compatible with earlier runs."""
+        """Omit unused optional settings so older experiment checkpoints still resume."""
         settings = asdict(self)
         if self.model_revision is None:
             settings.pop("model_revision")
+        if self.transition_learning_rate is None:
+            settings.pop("transition_learning_rate")
         return settings
 
     def __post_init__(self):
@@ -52,6 +55,8 @@ class TrainConfig:
             raise ValueError("Expected positive embedding_dim and a positive, even hidden_dim.")
         if self.learning_rate is not None and self.learning_rate <= 0:
             raise ValueError("learning_rate must be positive.")
+        if self.transition_learning_rate is not None and (self.head != "crf" or self.transition_learning_rate <= 0):
+            raise ValueError("A separate transition learning rate requires a CRF and a positive rate.")
         if self.patience is not None and self.patience < 1:
             raise ValueError("patience is a positive number of completed epochs or None.")
         if self.precision not in {"fp32", "bf16"}:
@@ -67,7 +72,8 @@ def _device(name):
     return device
 
 
-def _check_data(records):
+def data_fingerprint(records):
+    """Validate the labeled sentences and hash their ordered words and IOB2 tags."""
     if not records:
         raise ValueError("Both training and validation sets need at least one sentence.")
     digest = hashlib.sha256()
@@ -216,7 +222,7 @@ def train(train_records, dev_records, run_dir, config=None, resume=False):
 
 
 def _train(run, train_rows, dev, config, resume):
-    fingerprints = {"train": _check_data(train_rows), "dev": _check_data(dev)}
+    fingerprints = {"train": data_fingerprint(train_rows), "dev": data_fingerprint(dev)}
     state = _read_checkpoint(run / "last.pt") if resume else None
     if not resume and any(path.name != ".train.lock" for path in run.iterdir()):
         raise FileExistsError(f"Run directory is not empty: {run}. Choose a new run or resume.")
@@ -243,7 +249,13 @@ def _train(run, train_rows, dev, config, resume):
 
     model = WordTagger(config, vocab, run / "encoder", initialize_pretrained=not resume).to(device)
     lr = config.learning_rate or (3e-5 if config.encoder == "bert" else 1e-3)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, foreach=False,
+    parameters = model.parameters()
+    if config.transition_learning_rate is not None:
+        parameters = [
+            {"params": [p for name, p in model.named_parameters() if not name.startswith("head.")]},
+            {"params": model.head.parameters(), "lr": config.transition_learning_rate},
+        ]
+    optimizer = torch.optim.AdamW(parameters, lr=lr, foreach=False,
                                   fused=(config.encoder == "bert" and device.type == "cuda"))
     history, best_epoch = [], 0
     if state:

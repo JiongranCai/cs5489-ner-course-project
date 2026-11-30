@@ -1,4 +1,4 @@
-"""Train, resume at epoch boundaries, and reload word-level NER models offline."""
+"""Train word-level NER models, resume at epoch boundaries and reload saved runs."""
 
 import hashlib
 import json

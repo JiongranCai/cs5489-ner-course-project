@@ -1,4 +1,4 @@
-"""Offline regression checks for rerunning notebooks and transferring NER checkpoints."""
+"""Regression checks for resuming training, rerunning notebooks and reloading saved runs."""
 
 import hashlib
 import json

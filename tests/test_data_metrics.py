@@ -4,7 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ner_project.classical import grouped_folds, load_classical, train_classical
+from ner_project.classical import (cross_validate_token_classifier, fit_token_classifier, grouped_folds,
+                                   load_classical, sentence_features, train_classical)
 from ner_project.data import load_conll, tokenize_with_offsets
 from ner_project.metrics import entity_spans, extract_entities, score_sequences
 
@@ -72,6 +73,36 @@ class ConllRegressionTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 train_classical(rows, rows, output, **options)
             self.assertEqual((output / "model.crfsuite").read_bytes(), previous)
+
+    def test_cluster_features_and_wider_window(self):
+        clusters = {"sizes": [2, 4], "words": {"london": [1, 3], "0000": [0, 2]}}
+        words = ["Fly", "to", "LONDON", "in", "1997"]
+        rows = sentence_features(words, "clusters", clusters)
+        self.assertEqual((rows[2]["c2"], rows[2]["c4"]), ("1", "3"))
+        self.assertEqual(rows[4]["c4"], "2")  # digit-normalized lookup
+        self.assertEqual(rows[0]["c2"], "none")
+        self.assertEqual(rows[1]["next.c4"], "3")
+        self.assertEqual(rows[2]["prev2.word"], "fly")
+        self.assertEqual(rows[2]["word|next"], "london|in")
+        self.assertNotIn("prev.c2", rows[0])
+        context = sentence_features(words, "context")
+        self.assertTrue(all(set(c) <= set(r) for c, r in zip(context, rows)))
+        with self.assertRaises(ValueError):
+            sentence_features(words, "clusters")
+
+    def test_token_classifier_bio_decoding_is_legal(self):
+        rows = [{"tokens": ["New", "York", "rose"], "tags": ["B-LOC", "I-LOC", "O"], "doc_id": "a"},
+                {"tokens": ["York", "fell"], "tags": ["I-ORG", "O"], "doc_id": "b"},
+                {"tokens": ["Paris", "rose"], "tags": ["B-LOC", "O"], "doc_id": "c"}]
+        rows[1]["tags"] = ["B-ORG", "O"]
+        model = fit_token_classifier(rows, "shape", 10.0)
+        greedy = model.predict([["York", "rose"]], constrained=False)[0]
+        bio = model.predict([["York", "rose"]], constrained=True)[0]
+        self.assertEqual(len(greedy), 2)
+        self.assertEqual(score_sequences([["O", "O"]], [bio])["invalid_i_count"], 0)
+        self.assertEqual(model.predict([[]]), [[]])
+        cv = cross_validate_token_classifier(rows, grouped_folds(rows, 3), "shape", [1.0])
+        self.assertEqual(len(cv[0]["bio_fold_f1"]), 3)
 
 
 if __name__ == "__main__":

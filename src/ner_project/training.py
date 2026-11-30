@@ -5,6 +5,7 @@ import json
 import os
 import pickle
 import tempfile
+from collections import Counter
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -14,7 +15,7 @@ from filelock import FileLock
 
 from .data import LABELS, to_iob2
 from .metrics import score_sequences
-from .neural import LABEL_IDS, WordTagger
+from .neural import LABEL_IDS, WordTagger, build_vocab
 
 
 @dataclass(frozen=True)
@@ -34,14 +35,23 @@ class TrainConfig:
     patience: int | None = None
     model_revision: str | None = None
     transition_learning_rate: float | None = None
+    # BiLSTM representation options. The defaults reproduce the original BiLSTM.
+    char_dim: int = 0  # character embedding width; 0 disables the character CNN
+    char_filters: int = 0
+    embedding_dropout: float = 0.0  # dropout on the concatenated word representation
+    unk_replace: float = 0.0  # chance of replacing a training singleton with the unknown word
+    word_vectors: str | None = None  # SHA-256 of the cached, frozen GloVe table
+
+    _OPTIONAL = {"model_revision": None, "transition_learning_rate": None, "char_dim": 0,
+                 "char_filters": 0, "embedding_dropout": 0.0, "unk_replace": 0.0,
+                 "word_vectors": None}
 
     def as_checkpoint_config(self):
         """Omit unused optional settings so older experiment checkpoints still resume."""
         settings = asdict(self)
-        if self.model_revision is None:
-            settings.pop("model_revision")
-        if self.transition_learning_rate is None:
-            settings.pop("transition_learning_rate")
+        for key, default in self._OPTIONAL.items():
+            if settings[key] == default:
+                settings.pop(key)
         return settings
 
     def __post_init__(self):
@@ -61,6 +71,14 @@ class TrainConfig:
             raise ValueError("patience is a positive number of completed epochs or None.")
         if self.precision not in {"fp32", "bf16"}:
             raise ValueError("precision must be fp32 or bf16.")
+        bilstm_options = (self.char_dim, self.char_filters, self.embedding_dropout,
+                          self.unk_replace, self.word_vectors)
+        if self.encoder != "bilstm" and any(bilstm_options):
+            raise ValueError("Character, GloVe and unknown-word options apply to the BiLSTM only.")
+        if self.char_dim < 0 or self.char_filters < 0 or bool(self.char_dim) != bool(self.char_filters):
+            raise ValueError("Set char_dim and char_filters together, both positive, or neither.")
+        if not 0 <= self.embedding_dropout < 1 or not 0 <= self.unk_replace <= 1:
+            raise ValueError("embedding_dropout must be in [0,1) and unk_replace in [0,1].")
 
 
 def _device(name):
@@ -159,13 +177,16 @@ class Predictor:
         return self.predict_many([tokens], constrained=constrained)[0]
 
 
-def load_predictor(run_dir, device="cpu"):
-    """Load best.pt plus encoder/ for BERT, without a network connection."""
+def load_predictor(run_dir, device="cpu", embeddings_dir=None):
+    """Load best.pt plus encoder/ for BERT, without a network connection.
+
+    A GloVe BiLSTM also reads the cached vector table, verified by its checksum.
+    """
     run = Path(run_dir)
     state = _read_checkpoint(run / "best.pt")
     device = _device(device)
     model = WordTagger(TrainConfig(**state["config"]), state["vocab"], run / "encoder",
-                       initialize_pretrained=False)
+                       initialize_pretrained=False, embeddings_dir=embeddings_dir)
     model.load_state_dict(state["weights"])
     return Predictor(model.to(device).eval(), device)
 
@@ -187,12 +208,12 @@ def _evaluate(model, dev, device, batch_size):
             for constrained, pred in predictions.items()}
 
 
-def _train_epoch(model, train_rows, order, optimizer, config, device):
+def _train_epoch(model, train_rows, order, optimizer, config, device, replace=None):
     model.train()
     total_loss, n_words = 0.0, 0
     for start in range(0, len(order), config.batch_size):
         rows = [train_rows[i] for i in order[start:start + config.batch_size]]
-        inputs, mask = model.batch([row["tokens"] for row in rows], device)
+        inputs, mask = model.batch([row["tokens"] for row in rows], device, replace=replace)
         labels = torch.zeros(mask.shape, dtype=torch.long)
         for i, row in enumerate(rows):
             ids = [LABEL_IDS[tag] for tag in row["tags"]]
@@ -213,15 +234,15 @@ def _train_epoch(model, train_rows, order, optimizer, config, device):
     return total_loss / n_words
 
 
-def train(train_records, dev_records, run_dir, config=None, resume=False):
+def train(train_records, dev_records, run_dir, config=None, resume=False, embeddings_dir=None):
     """Return epoch history. Resume reads last.pt; config.epochs is the total target."""
     run = Path(run_dir)
     run.mkdir(parents=True, exist_ok=True)
     with FileLock(run / ".train.lock", timeout=0):
-        return _train(run, list(train_records), list(dev_records), config, resume)
+        return _train(run, list(train_records), list(dev_records), config, resume, embeddings_dir)
 
 
-def _train(run, train_rows, dev, config, resume):
+def _train(run, train_rows, dev, config, resume, embeddings_dir):
     fingerprints = {"train": data_fingerprint(train_rows), "dev": data_fingerprint(dev)}
     state = _read_checkpoint(run / "last.pt") if resume else None
     if not resume and any(path.name != ".train.lock" for path in run.iterdir()):
@@ -244,10 +265,15 @@ def _train(run, train_rows, dev, config, resume):
             raise ValueError("Requested total epochs precedes the saved epoch.")
         vocab = state["vocab"]
     else:
-        words = sorted({w for r in train_rows for w in r["tokens"]}) if config.encoder == "bilstm" else []
-        vocab = {w: i for i, w in enumerate(words, start=2)}
+        vocab = build_vocab(config, train_rows)
 
-    model = WordTagger(config, vocab, run / "encoder", initialize_pretrained=not resume).to(device)
+    model = WordTagger(config, vocab, run / "encoder", initialize_pretrained=not resume,
+                       embeddings_dir=embeddings_dir).to(device)
+    replace = None
+    if config.unk_replace:
+        # Training singletons stand in for words the model will not have seen.
+        counts = Counter(w for r in train_rows for w in r["tokens"])
+        replace = ({w for w, n in counts.items() if n == 1}, config.unk_replace)
     lr = config.learning_rate or (3e-5 if config.encoder == "bert" else 1e-3)
     parameters = model.parameters()
     if config.transition_learning_rate is not None:
@@ -277,7 +303,7 @@ def _train(run, train_rows, dev, config, resume):
             break
         generator = torch.Generator().manual_seed(config.seed + epoch)
         order = torch.randperm(len(train_rows), generator=generator).tolist()
-        loss = _train_epoch(model, train_rows, order, optimizer, config, device)
+        loss = _train_epoch(model, train_rows, order, optimizer, config, device, replace)
         scores = _evaluate(model, dev, device, config.batch_size)
         if best_epoch == 0 or scores["dev_f1"] > history[best_epoch - 1]["dev_f1"]:
             best_epoch = epoch
@@ -292,3 +318,30 @@ def _train(run, train_rows, dev, config, resume):
             _publish_best(run, checkpoint)
         _json(run / "metrics.json", history)
     return history
+
+
+def _worker_init(threads):
+    torch.set_num_threads(threads)
+
+
+def train_many(jobs, workers=3, threads=2):
+    """Train independent runs in parallel worker processes and return their histories.
+
+    ``jobs`` maps a key to the keyword arguments of :func:`train`. Each run keeps its
+    own seed, data order, lock file and checkpoints, so a run's result does not depend
+    on which other runs share the GPU. Workers use the spawn start method, which CUDA
+    requires.
+    """
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+
+    if not jobs:
+        return {}
+    context = multiprocessing.get_context("spawn")
+    results = {}
+    with ProcessPoolExecutor(max_workers=min(workers, len(jobs)), mp_context=context,
+                             initializer=_worker_init, initargs=(threads,)) as pool:
+        futures = {pool.submit(train, **arguments): key for key, arguments in jobs.items()}
+        for future in as_completed(futures):
+            results[futures[future]] = future.result()
+    return {key: results[key] for key in jobs}

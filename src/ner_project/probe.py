@@ -1,7 +1,6 @@
 """Frozen BERT word representations with and without train-only PCA."""
 
 from copy import deepcopy
-import json
 from pathlib import Path
 
 import numpy as np
@@ -92,8 +91,12 @@ def project_words(rows, mean, axes):
 
 
 def fit_probe(train_vectors, dev_vectors, train_tags, gold, directory, name, *,
-              head, seed, epochs, batch_size, device, mean=None, axes=None, experiment):
-    """Train one head, restoring the optimizer and selected epoch when resuming."""
+              head, seed, epochs, batch_size, device, mean=None, axes=None, experiment, patience=None):
+    """Train one head, restoring the optimizer and selected epoch when resuming.
+
+    ``epochs`` is the total target. With ``patience``, training stops once that many
+    completed epochs have passed without a new best development F1.
+    """
     if head not in {"softmax", "crf"} or min(epochs, batch_size) < 1:
         raise ValueError("Provide a softmax or crf head, positive epochs and positive batch size.")
     if (not train_vectors or not dev_vectors
@@ -123,6 +126,8 @@ def fit_probe(train_vectors, dev_vectors, train_tags, gold, directory, name, *,
             if saved_epoch != best["epoch"]:
                 _write(best_path, lambda path: torch.save(best, path))
         for epoch in range(len(history) + 1, epochs + 1):
+            if patience is not None and best is not None and epoch - 1 - best["epoch"] >= patience:
+                break
             model.train()
             order = np.random.default_rng(seed + epoch).permutation(len(train_tags))
             for start in range(0, len(order), batch_size):
@@ -145,39 +150,6 @@ def fit_probe(train_vectors, dev_vectors, train_tags, gold, directory, name, *,
             if best["epoch"] == epoch:
                 _write(best_path, lambda path: torch.save(best, path))
         return dict(name=name, dev_f1=best["dev_f1"], best_epoch=best["epoch"], history=history)
-
-
-def train_probes(train, dev, output, *, encoder_name="google-bert/bert-base-cased",
-                 dimensions=64, epochs=5, batch_size=16, seed=42, device="cpu"):
-    """Run the complete paired ablation in a new directory and return dev scores."""
-    if not train or not dev or min(dimensions, epochs, batch_size) < 1:
-        raise ValueError("Provide non-empty train and dev records and positive training settings.")
-    torch.manual_seed(seed)
-    backbone = FrozenWords(encoder_name, device)
-    output = Path(output)
-    output.mkdir(parents=True, exist_ok=False)
-    backbone.encoder.save_pretrained(output / "encoder")
-    backbone.tokenizer.save_pretrained(output / "encoder")
-    x = backbone.encode([r["tokens"] for r in train], batch_size)
-    v = backbone.encode([r["tokens"] for r in dev], batch_size)
-    del backbone
-    tag_ids = {tag: idx for idx, tag in enumerate(LABELS)}
-    y = [torch.tensor([tag_ids[t] for t in r["tags"]]) for r in train]
-    gold = [r["tags"] for r in dev]
-    pca_mean, pca_axes, variance = fit_projection(x, dimensions, seed)
-    summary = []
-    for representation, mean, axes in (("original", None, None), ("pca", pca_mean, pca_axes)):
-        tx, vx = project_words(x, mean, axes), project_words(v, mean, axes)
-        for head in ("softmax", "crf"):
-            result = fit_probe(tx, vx, y, gold, output, f"{representation}-{head}",
-                               head=head, seed=seed, epochs=epochs, batch_size=batch_size,
-                               device=device, mean=mean, axes=axes, experiment=str(encoder_name))
-            summary.append(result)
-    report = dict(encoder=str(encoder_name), dimensions=dimensions, pca_fit_tokens=min(20000, sum(map(len, x))),
-                  epochs=epochs, batch_size=batch_size, seed=seed, explained_variance=variance,
-                  n_train=len(train), n_dev=len(dev), results=summary)
-    (output / "results.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
-    return summary
 
 
 def load_probe(output, name, device="cpu"):
